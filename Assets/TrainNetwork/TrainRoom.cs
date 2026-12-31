@@ -9,9 +9,8 @@ using UnityEngine;
 
 namespace Train.Networking
 {
-    public sealed class TrainRoom : MonoBehaviour
+    public sealed partial class TrainRoom : MonoBehaviour
     {
-        const int Capacity = 3;
         [SerializeField] GameObject playerPrefab;
         NetworkManager manager;
         ISession session;
@@ -116,7 +115,8 @@ namespace Train.Networking
 
         void OnGUI()
         {
-            GUILayout.BeginArea(new Rect(10, 10, 320, 360), GUI.skin.box);
+            if (!busy && session != null) DrawGame();
+            GUILayout.BeginArea(new Rect(10, 10, 320, PanelHeight), GUI.skin.box);
             GUILayout.Label(status);
             if (!busy && session == null)
             {
@@ -127,15 +127,7 @@ namespace Train.Networking
             else if (!busy)
             {
                 GUILayout.Label($"Code {code}   Players {TrainPlayer.Players.Count}/{Capacity}");
-                GUILayout.Label("WASD / arrows");
-                foreach (var player in TrainPlayer.Players)
-                {
-                    string local = player.IsOwner ? "You" : "Peer";
-                    string state = player.IsCaught ? "Caught" : "Free";
-                    GUILayout.Label($"{local} #{player.Id} {player.Role} {state} {player.Position:F1}");
-                    if (manager.IsHost && GUILayout.Button(player.IsCaught ? "Rescue" : "Catch"))
-                        player.TrySetCaught(!player.IsCaught);
-                }
+                DrawControls();
                 if (GUILayout.Button("Leave")) _ = Leave("Left room");
             }
             GUILayout.EndArea();
