@@ -14,8 +14,26 @@ namespace Train.Networking
             public Outcome Result;
             public Vector2 First, Second, Conductor;
             public byte Caught, Shield;
+            public BagState Bag1, Bag2;
 
             public Vector2 Position(int slot) => slot == 1 ? First : slot == 2 ? Second : Conductor;
+
+            public BagState HeldBy(int slot)
+            {
+                if (Bag1.Carrier == slot) return Bag1;
+                return Bag2.Carrier == slot ? Bag2 : default;
+            }
+
+            public BagState NearestFree(int slot)
+            {
+                Vector2 origin = Position(slot);
+                bool first = Bag1.Carrier == 0 && Luggage.CanReach(origin, Bag1.Position);
+                bool second = Bag2.Carrier == 0 && Luggage.CanReach(origin, Bag2.Position);
+                if (!first) return second ? Bag2 : default;
+                if (!second) return Bag1;
+                return (origin - Bag1.Position).sqrMagnitude <= (origin - Bag2.Position).sqrMagnitude
+                    ? Bag1 : Bag2;
+            }
         }
 
         static readonly List<TrainPlayer> players = new();
@@ -30,6 +48,7 @@ namespace Train.Networking
         readonly Vector2[] directions = new Vector2[3];
         readonly bool[] help = new bool[3];
         Round round;
+        Luggage luggage;
         Vector2 input;
         bool rescue;
         float lastInput, nextSend;
@@ -49,9 +68,11 @@ namespace Train.Networking
         void CancelRound()
         {
             round = null;
+            luggage = null;
             var state = State;
             state.Left = 0;
             state.Result = Outcome.Playing;
+            state.Bag1 = state.Bag2 = default;
             snapshot.Value = state;
         }
 
@@ -59,6 +80,7 @@ namespace Train.Networking
         {
             if (!IsServer || !IsOwner || players.Count != 2 || round?.Result == Outcome.Playing) return;
             round = new Round(new Rules());
+            luggage = new Luggage(round);
             round.Changed += (kind, actor, target) => ChangeRpc(State.RoundId, kind, actor, target);
             foreach (var player in players)
             {
@@ -76,14 +98,39 @@ namespace Train.Networking
 
         void Update()
         {
-            if (!IsSpawned || !IsOwner || Host == null || Time.unscaledTime < nextSend) return;
+            if (!IsSpawned || !IsOwner || Host == null) return;
             var state = Host.State;
             if (state.Left <= 0 || state.Result != Outcome.Playing) return;
+            HandleLuggage(state);
+            if (Time.unscaledTime < nextSend) return;
             nextSend = Time.unscaledTime + 0.05f;
             var vector = new Vector2(Input.GetAxisRaw("Horizontal"), -Input.GetAxisRaw("Vertical"));
             bool held = Input.GetKey(KeyCode.E);
             if (IsServer) Accept(state.RoundId, ++sequence, vector, held);
             else InputRpc(state.RoundId, ++sequence, vector, held);
+        }
+
+        void HandleLuggage(Snapshot state)
+        {
+            if ((state.Caught & (1 << (Slot - 1))) != 0) return;
+            var held = state.HeldBy(Slot);
+            if (held.Id == 0 && Input.GetKeyDown(KeyCode.Q))
+            {
+                var nearest = state.NearestFree(Slot);
+                if (nearest.Id != 0) ItemRpc(state.RoundId, nearest.Id, ItemAction.PickUp);
+            }
+            else if (held.Id != 0 && Input.GetKeyDown(KeyCode.G))
+                ItemRpc(state.RoundId, held.Id, ItemAction.Drop);
+            else if (held.Id != 0 && Input.GetKeyDown(KeyCode.F))
+                ItemRpc(state.RoundId, held.Id, ItemAction.Throw);
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        void ItemRpc(uint roundId, byte id, ItemAction action)
+        {
+            var host = Host;
+            if (host == null || host.luggage == null || host.State.RoundId != roundId) return;
+            if (host.luggage.TryAct(Slot, id, action)) host.Publish(roundId);
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner, Delivery = RpcDelivery.Unreliable)]
@@ -114,6 +161,7 @@ namespace Train.Networking
             }
             directions[2] = ConductorBot.Pursuit(round);
             round.Step(Time.fixedDeltaTime, directions, help);
+            luggage.Step(Time.fixedDeltaTime, directions);
             Publish(State.RoundId);
         }
 
@@ -126,7 +174,9 @@ namespace Train.Networking
                 Result = round.Result,
                 First = round.Players[0].Position,
                 Second = round.Players[1].Position,
-                Conductor = round.Players[2].Position
+                Conductor = round.Players[2].Position,
+                Bag1 = luggage.Get(1),
+                Bag2 = luggage.Get(2)
             };
             foreach (var pawn in round.Players)
             {
